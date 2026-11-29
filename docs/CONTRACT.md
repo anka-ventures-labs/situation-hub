@@ -91,8 +91,13 @@ Home Assistant receives `sensor.situation_presence` and
 
 The tick commits samples, presence transitions, and the latest evaluation and
 hold in one SQLite transaction before publishing to Home Assistant. An invalid
-or failed source snapshot clears a hold and records an unknown evaluation. A
-failed publish leaves the evaluation available to local readers.
+or failed source snapshot is not evidence. While the latest evaluation is at most
+three minutes old, the tick records and publishes nothing, so readers keep that
+evaluation and its hold survives to the next good snapshot. This is the same
+window in which a reader already serves an evaluation when a tick does not run at
+all. Once the latest evaluation is older, a failed snapshot clears the hold and
+records an unknown evaluation with an `error`. A failed publish leaves the
+evaluation available to local readers.
 
 The database uses WAL. The database and its sidecars use mode `0600`. The
 containing directory uses mode `0700`. Use a dedicated directory for the database.
