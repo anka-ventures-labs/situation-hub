@@ -80,7 +80,6 @@ def tick(
     if asleep:
         sources.add(asleep)
 
-    at = (at or datetime.now(UTC)).astimezone(UTC)
     with db:
         # Serialize sampling and hold updates, including when a manual tick overlaps launchd.
         db.execute("BEGIN IMMEDIATE")
@@ -94,6 +93,8 @@ def tick(
         except (ValueError, RecursionError):
             snapshot = {}
             error = "Home Assistant snapshot invalid"
+        # Read the clock after the GET so reports written during it are not future-dated.
+        at = (at or datetime.now(UTC)).astimezone(UTC)
         if (
             error is not None
             and previous is not None

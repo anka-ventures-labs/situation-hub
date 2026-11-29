@@ -5,6 +5,7 @@ from pathlib import Path
 import plistlib
 import sqlite3
 import stat
+import time
 
 import httpx
 import pytest
@@ -179,6 +180,22 @@ def test_failed_snapshot_does_not_extend_a_kept_evaluation(config, tmp_path):
             assert load_state(db).at == AT + timedelta(minutes=2)
         assert tick(ha, db, config, at=AT + timedelta(minutes=5, seconds=1)) == (False, True)
         assert load_state(db).presence == "unknown"
+
+
+def test_default_clock_is_read_after_the_snapshot(config, tmp_path):
+    wifi, *_ = config["signals"]
+    config["presence"]["home_hold_minutes"] = 0
+
+    def handler(request):
+        if request.method == "POST":
+            return httpx.Response(201)
+        # A report written while the GET is in flight must not look future-dated.
+        time.sleep(0.05)
+        return httpx.Response(200, json=[reading(wifi, "ExampleWiFi", datetime.now(UTC))])
+
+    with client(handler) as ha, open_database(tmp_path / "situation.db") as db:
+        assert tick(ha, db, config) == (True, True)
+        assert load_state(db).presence == "home"
 
 
 def test_partial_publish_failure_does_not_lose_evaluation_and_next_tick_republishes(config, tmp_path):

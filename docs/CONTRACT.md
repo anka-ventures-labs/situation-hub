@@ -93,9 +93,11 @@ The tick commits samples, presence transitions, and the latest evaluation and
 hold in one SQLite transaction before publishing to Home Assistant. An invalid
 or failed source snapshot is not evidence. While the latest evaluation is at most
 three minutes old, the tick records and publishes nothing, so readers keep that
-evaluation and its hold survives to the next good snapshot. This is the same
-window in which a reader already serves an evaluation when a tick does not run at
-all. Once the latest evaluation is older, a failed snapshot clears the hold and
+evaluation, exactly as when a tick does not run at all. If a good snapshot
+arrives within three minutes of that evaluation, the hold continues as it would
+across a skipped tick: only while its supporting reports still qualify with no
+freshness gap. A continued hold can therefore complete during or after the
+recovery, including an away hold that the old reset would have restarted. Once the latest evaluation is older, a failed snapshot clears the hold and
 records an unknown evaluation with an `error`. A failed publish leaves the
 evaluation available to local readers.
 

@@ -104,3 +104,9 @@
   hold → expire to unknown → new hold, for HTTP, malformed body and duplicate-entity
   failures, plus one proving failed ticks never extend the kept evaluation. The new tests
   fail on the old code (4 failures); the full suite passes (66 tests).
+- Review (Codex, one pass) found a blocking regression in the first version: the tick read
+  the clock before the GET, so a report written during the request looked future-dated and
+  was dropped, which could publish `away` despite a fresh home vote. The clock is read after
+  the fetch again (as on `main`), with a regression test that uses the default clock. The
+  review also asked to document that a hold continues across a failed read exactly as across
+  a skipped tick (CONTRACT section 3) and that a failed read skips the HA retry (HA_PACKAGE).
