@@ -5,6 +5,7 @@ from pathlib import Path
 import plistlib
 import sqlite3
 import stat
+import time
 
 import httpx
 import pytest
@@ -101,14 +102,14 @@ def test_tick_discards_malformed_unicode_per_state_and_keeps_batch(config, tmp_p
 
 
 @pytest.mark.parametrize("broken", ["http", "body", "duplicate"])
-def test_invalid_snapshot_persists_unknown_and_resets_hold(config, tmp_path, broken):
+def test_failed_snapshot_keeps_recent_evaluation_then_expires_to_unknown(config, tmp_path, broken):
     wifi, *_ = config["signals"]
     error = False
+    posted = []
 
     def handler(request):
         if request.method == "POST":
-            if error:
-                assert json.loads(request.content)["state"] == "unknown"
+            posted.append(json.loads(request.content)["state"])
             return httpx.Response(201)
         state = reading(wifi, "ExampleWiFi")
         if error:
@@ -119,21 +120,82 @@ def test_invalid_snapshot_persists_unknown_and_resets_hold(config, tmp_path, bro
             }[broken]
         return httpx.Response(200, json=[state])
 
+    def saved(db):
+        return json.loads(db.execute("SELECT snapshot_json FROM engine_state").fetchone()[0])
+
     with client(handler) as ha, open_database(tmp_path / "situation.db") as db:
         assert tick(ha, db, config, at=AT) == (True, True)
         assert tick(ha, db, config, at=AT + timedelta(minutes=2)) == (True, True)
         assert load_state(db).presence == "home"
+        kept = saved(db)
+        samples = db.execute("SELECT COUNT(*) FROM signal_sample").fetchone()
+
+        # Failed reads within MAX_TICK_AGE of the last evaluation change nothing.
         error = True
-        assert tick(ha, db, config, at=AT + timedelta(minutes=3)) == (False, True)
+        posted.clear()
+        for minute in (3, 4, 5):
+            assert tick(ha, db, config, at=AT + timedelta(minutes=minute)) == (False, True)
+            assert saved(db) == kept
+        assert posted == []
+        assert db.execute("SELECT COUNT(*) FROM signal_sample").fetchone() == samples
+        assert db.execute("SELECT presence FROM presence_change").fetchall() == [("unknown",), ("home",)]
+
+        # The next good read continues the same hold, so home needs no new wait.
+        error = False
+        assert tick(ha, db, config, at=AT + timedelta(minutes=5)) == (True, True)
+        assert load_state(db).presence == "home"
+        assert load_state(db).hold.since == AT
+
+        # Once the last evaluation is older than MAX_TICK_AGE, a failure records unknown.
+        error = True
+        assert tick(ha, db, config, at=AT + timedelta(minutes=8, seconds=1)) == (False, True)
         assert load_state(db).presence == "unknown"
         assert load_state(db).hold is None
-        snapshot = json.loads(db.execute("SELECT snapshot_json FROM engine_state").fetchone()[0])
-        assert snapshot["error"] == (
+        assert saved(db)["error"] == (
             "Home Assistant snapshot unavailable" if broken == "http" else "Home Assistant snapshot invalid"
         )
+        assert posted[-2:] == ["unknown", "unknown"]
+
+        # A good read after the gap starts a new hold.
         error = False
-        assert tick(ha, db, config, at=AT + timedelta(minutes=4)) == (True, True)
-        assert load_state(db).hold.since == AT + timedelta(minutes=4)
+        assert tick(ha, db, config, at=AT + timedelta(minutes=9)) == (True, True)
+        assert load_state(db).hold.since == AT + timedelta(minutes=9)
+
+
+def test_failed_snapshot_does_not_extend_a_kept_evaluation(config, tmp_path):
+    wifi, *_ = config["signals"]
+    error = False
+
+    def handler(request):
+        if request.method == "POST":
+            return httpx.Response(201)
+        return httpx.Response(503) if error else httpx.Response(200, json=[reading(wifi, "ExampleWiFi")])
+
+    with client(handler) as ha, open_database(tmp_path / "situation.db") as db:
+        assert tick(ha, db, config, at=AT) == (True, True)
+        assert tick(ha, db, config, at=AT + timedelta(minutes=2)) == (True, True)
+        error = True
+        for seconds in range(60, 181, 60):
+            assert tick(ha, db, config, at=AT + timedelta(minutes=2, seconds=seconds)) == (False, True)
+            assert load_state(db).at == AT + timedelta(minutes=2)
+        assert tick(ha, db, config, at=AT + timedelta(minutes=5, seconds=1)) == (False, True)
+        assert load_state(db).presence == "unknown"
+
+
+def test_default_clock_is_read_after_the_snapshot(config, tmp_path):
+    wifi, *_ = config["signals"]
+    config["presence"]["home_hold_minutes"] = 0
+
+    def handler(request):
+        if request.method == "POST":
+            return httpx.Response(201)
+        # A report written while the GET is in flight must not look future-dated.
+        time.sleep(0.05)
+        return httpx.Response(200, json=[reading(wifi, "ExampleWiFi", datetime.now(UTC))])
+
+    with client(handler) as ha, open_database(tmp_path / "situation.db") as db:
+        assert tick(ha, db, config) == (True, True)
+        assert load_state(db).presence == "home"
 
 
 def test_partial_publish_failure_does_not_lose_evaluation_and_next_tick_republishes(config, tmp_path):

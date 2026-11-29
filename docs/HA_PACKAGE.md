@@ -46,7 +46,9 @@ transition, `as_of` for the evaluation time, and the `evidence` and `against`
 slug lists. Check `as_of` before using a state in an automation. Treat a missing,
 future-dated, or older-than-three-minutes timestamp as unknown. The two REST writes
 are separate, so consumers that need both states should require matching
-`as_of` values. After a publish failure, the next tick retries both writes.
+`as_of` values. After a publish failure, the next tick that reads a good snapshot retries both
+writes. A tick whose read fails within three minutes of the last evaluation
+writes nothing.
 The CLI and agent use the local evaluation.
 
 A phone reporting a known home Wi-Fi state can establish home after its hold.

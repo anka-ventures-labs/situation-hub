@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import os
 import sqlite3
 import sys
@@ -13,7 +13,13 @@ import httpx
 
 from situation_hub import config
 from situation_hub.cli import COMMANDS
-from situation_hub.engine import ACTIVITY_ENTITY, PRESENCE_ENTITY, Evaluation, evaluate
+from situation_hub.engine import (
+    ACTIVITY_ENTITY,
+    MAX_TICK_AGE,
+    PRESENCE_ENTITY,
+    Evaluation,
+    evaluate,
+)
 from situation_hub.signal_log import load_state, open_database, save_evaluation
 from situation_hub.votes import utc_iso
 
@@ -87,7 +93,17 @@ def tick(
         except (ValueError, RecursionError):
             snapshot = {}
             error = "Home Assistant snapshot invalid"
-        result = evaluate(data, snapshot, previous, at=at or datetime.now(UTC), error=error)
+        # Read the clock after the GET so reports written during it are not future-dated.
+        at = (at or datetime.now(UTC)).astimezone(UTC)
+        if (
+            error is not None
+            and previous is not None
+            and timedelta(0) <= at - previous.at <= MAX_TICK_AGE
+        ):
+            # A missed read is no evidence. Keep the last evaluation, which readers
+            # already stop trusting MAX_TICK_AGE after its as_of, as if this tick never ran.
+            return False, True
+        result = evaluate(data, snapshot, previous, at=at, error=error)
         save_evaluation(db, result, previous)
 
     with db:

@@ -84,3 +84,29 @@
   departure plus an independent domain. Documented in config.example.yaml comments.
 - Added GitHub Actions (pytest on 3.12 and 3.14, locked uv). History squashed into one commit so
   no intermediate commit carries host-specific wording.
+
+## 2026-11-29: failed snapshots no longer reset presence
+
+- Live problem: one failed `GET /api/states` (a 5 s timeout while Home Assistant was busy)
+  made the tick evaluate an empty snapshot, which cleared the hold and published `unknown`.
+  The next good read then needed the full 2-minute home hold again, so presence flapped
+  home → unknown → home for about 3 minutes, 4 to 41 times a day (2026-11-23..29), while
+  every phone signal still said home.
+- Fix: a failed or invalid snapshot within `MAX_TICK_AGE` (3 min) of the latest evaluation
+  leaves that evaluation and hold untouched and publishes nothing, as if the tick had not
+  run. Readers already serve an evaluation for at most 3 minutes, so a held state can never
+  outlive that bound. After 3 minutes of failures the old behaviour applies: unknown, hold
+  cleared, `error` recorded. The tick still exits 1 and logs the read failure.
+- Trade-off: for up to 3 minutes of Home Assistant outage, a held `away` or `asleep` stays
+  visible instead of dropping at once. This matches what readers already accept when a tick
+  is skipped, and every directional state also needs long-lived evidence to form.
+- Tests: replaced the "failed snapshot resets hold" test with one covering keep → continue
+  hold → expire to unknown → new hold, for HTTP, malformed body and duplicate-entity
+  failures, plus one proving failed ticks never extend the kept evaluation. The new tests
+  fail on the old code (4 failures); the full suite passes (66 tests).
+- Review (Codex, one pass) found a blocking regression in the first version: the tick read
+  the clock before the GET, so a report written during the request looked future-dated and
+  was dropped, which could publish `away` despite a fresh home vote. The clock is read after
+  the fetch again (as on `main`), with a regression test that uses the default clock. The
+  review also asked to document that a hold continues across a failed read exactly as across
+  a skipped tick (CONTRACT section 3) and that a failed read skips the HA retry (HA_PACKAGE).
